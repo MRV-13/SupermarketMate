@@ -62,55 +62,68 @@ export interface OsmSupermarket extends LatLon {
   address: string | null
 }
 
-interface OverpassElement {
-  type: string
-  id: number
-  lat?: number
-  lon?: number
-  center?: LatLon
-  tags?: Record<string, string>
+/** Ketten anhand ihrer Wikidata-ID (Nominatim liefert `brand:wikidata`, aber nicht `brand`). */
+const CHAINS: Record<string, string> = {
+  Q41171672: 'Aldi Süd',
+  Q41171373: 'Aldi Nord',
+  Q151954: 'Lidl',
+  Q16968817: 'Rewe',
+  Q284688: 'Penny',
+  Q701755: 'Edeka',
+  Q879858: 'Netto',
+  Q685967: 'Kaufland',
 }
 
-/** Antwort der Overpass-API in Supermärkte umwandeln, nach Entfernung sortiert. */
-export function parseOverpass(json: { elements?: OverpassElement[] }, here: LatLon): OsmSupermarket[] {
-  const markets: OsmSupermarket[] = []
-  for (const e of json.elements ?? []) {
-    const lat = e.lat ?? e.center?.lat
-    const lon = e.lon ?? e.center?.lon
-    if (lat === undefined || lon === undefined) continue
-    const tags = e.tags ?? {}
-    const street = [tags['addr:street'], tags['addr:housenumber']].filter(Boolean).join(' ')
-    markets.push({
-      osmId: `${e.type}/${e.id}`,
-      name: tags.name ?? tags.brand ?? 'Supermarkt',
-      chain: tags.brand ?? null,
+interface NominatimPlace {
+  osm_type: string
+  osm_id: number
+  lat: string
+  lon: string
+  name?: string
+  extratags?: Record<string, string> | null
+  address?: Record<string, string>
+}
+
+/** Antwort von Nominatim in Supermärkte umwandeln, nach Entfernung sortiert. */
+export function parseNominatim(places: NominatimPlace[], here: LatLon): OsmSupermarket[] {
+  const markets = places.map((p) => {
+    const tags = p.extratags ?? {}
+    const street = [p.address?.road, p.address?.house_number].filter(Boolean).join(' ')
+    // shortcut: unbekannte Ketten bleiben ohne Kette (keine Kettenvorlage); bei Bedarf die Tabelle CHAINS ergänzen.
+    const chain = tags.brand ?? CHAINS[tags['brand:wikidata']] ?? null
+    return {
+      osmId: `${p.osm_type}/${p.osm_id}`,
+      name: p.name || chain || 'Supermarkt',
+      chain,
       address: street || null,
-      lat,
-      lon,
-    })
-  }
+      lat: Number(p.lat),
+      lon: Number(p.lon),
+    }
+  })
   return markets.sort((a, b) => distanceMeters(here, a) - distanceMeters(here, b))
 }
 
 /**
- * Supermärkte im Umkreis aus OpenStreetMap.
- * Der Standort geht auf ca. 100 m gerundet an overpass-api.de (Drittanbieter).
+ * Supermärkte im Umkreis aus OpenStreetMap (Nominatim).
+ * Der Standort geht auf ca. 100 m gerundet an nominatim.openstreetmap.org (Drittanbieter).
  */
 export async function searchSupermarkets(here: LatLon, radiusMeters = 1500): Promise<OsmSupermarket[]> {
-  const lat = here.lat.toFixed(3)
-  const lon = here.lon.toFixed(3)
-  const query = `[out:json][timeout:15];nwr["shop"="supermarket"](around:${radiusMeters},${lat},${lon});out center tags;`
-  // Der öffentliche Server ist öfter kurz überlastet (502/504): einmal nach kurzer Pause wiederholen.
-  let status = 0
-  for (const pause of [0, 2000]) {
-    await new Promise((resolve) => setTimeout(resolve, pause))
-    const response = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      body: new URLSearchParams({ data: query }),
-      signal: AbortSignal.timeout(20000),
-    }).catch(() => null)
-    if (response?.ok) return parseOverpass(await response.json(), here)
-    status = response?.status ?? 0
-  }
-  throw new Error(`Marktsuche fehlgeschlagen (${status || 'keine Verbindung'}). Bitte gleich noch einmal versuchen.`)
+  const dLat = radiusMeters / 111320
+  const dLon = dLat / Math.cos((here.lat * Math.PI) / 180)
+  const box = [here.lon - dLon, here.lat + dLat, here.lon + dLon, here.lat - dLat].map((v) => v.toFixed(3)).join(',')
+  const params = new URLSearchParams({
+    q: '[supermarket]',
+    format: 'jsonv2',
+    viewbox: box,
+    bounded: '1',
+    limit: '40',
+    extratags: '1',
+    addressdetails: '1',
+  })
+  const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => null)
+  if (!response?.ok)
+    throw new Error(`Marktsuche fehlgeschlagen (${response?.status ?? 'keine Verbindung'}). Bitte gleich noch einmal versuchen.`)
+  return parseNominatim(await response.json(), here)
 }

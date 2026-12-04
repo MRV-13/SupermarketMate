@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { distanceMeters, nearestStore, parseOverpass } from './geo.ts'
+import { distanceMeters, nearestStore, parseNominatim } from './geo.ts'
 
 const here = { lat: 50.0, lon: 8.0 }
 
@@ -24,23 +24,22 @@ describe('nearestStore', () => {
   })
 })
 
-describe('parseOverpass', () => {
-  it('liest Knoten und Flächen, Kette aus brand, sortiert nach Entfernung', () => {
-    const markets = parseOverpass(
-      {
-        elements: [
-          { type: 'way', id: 2, center: { lat: 50.002, lon: 8.0 }, tags: { brand: 'Rewe', name: 'REWE City' } },
-          {
-            type: 'node',
-            id: 1,
-            lat: 50.001,
-            lon: 8.0,
-            tags: { brand: 'Aldi Süd', 'addr:street': 'Hauptstr.', 'addr:housenumber': '5' },
-          },
-          { type: 'node', id: 3, lat: 50.003, lon: 8.0 },
-          { type: 'relation', id: 4 },
-        ],
-      },
+describe('parseNominatim', () => {
+  it('liest Kette aus brand:wikidata, Adresse, sortiert nach Entfernung', () => {
+    const markets = parseNominatim(
+      [
+        { osm_type: 'way', osm_id: 2, lat: '50.002', lon: '8.0', name: 'REWE City', extratags: { 'brand:wikidata': 'Q16968817' } },
+        {
+          osm_type: 'node',
+          osm_id: 1,
+          lat: '50.001',
+          lon: '8.0',
+          name: '',
+          extratags: { 'brand:wikidata': 'Q41171672' },
+          address: { road: 'Hauptstr.', house_number: '5' },
+        },
+        { osm_type: 'node', osm_id: 3, lat: '50.003', lon: '8.0', extratags: null },
+      ],
       here,
     )
     expect(markets).toEqual([
