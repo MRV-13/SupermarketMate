@@ -286,3 +286,9 @@ button.option small {
   margin: 0;
   font-size: 0.85rem;
 }
+
+.version {
+  margin-top: 2rem;
+  font-size: 0.75rem;
+  text-align: center;
+}

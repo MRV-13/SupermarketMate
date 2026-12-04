@@ -310,6 +310,7 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
           <ul>{inCart.map((e) => renderEntry(e, false))}</ul>
         </section>
       )}
+      <p className="hint version">Version {__BUILD__}</p>
     </main>
   )
 }

@@ -7,6 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa'
 export default defineConfig(({ command }) => ({
   // GitHub Pages liefert unter https://mrv-13.github.io/SupermarketMate/ aus; lokal bleibt es bei /.
   base: command === 'build' ? '/SupermarketMate/' : '/',
+  // Sichtbare Version, um auf dem iPhone zu prüfen, ob das Update angekommen ist.
+  define: { __BUILD__: JSON.stringify(process.env.GITHUB_SHA?.slice(0, 7) ?? 'dev') },
   plugins: [
     react(),
     VitePWA({
