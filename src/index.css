@@ -352,3 +352,16 @@ button.mode {
   box-shadow: 0 2px 12px rgb(0 0 0 / 0.15);
   border-radius: 0.5rem;
 }
+
+.entry.dragging {
+  position: relative;
+  z-index: 2;
+}
+
+.entry.drop-before {
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+
+.entry.drop-after {
+  box-shadow: inset 0 -3px 0 var(--accent);
+}

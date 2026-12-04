@@ -30,8 +30,17 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
   const [storeId, setStoreId] = useState(() => localStorage.getItem(lastStoreKey) ?? '')
   const [picking, setPicking] = useState(false)
   const [shopping, setShopping] = useState(false)
-  /** Laufendes Umsortieren: welcher Artikel, an welcher Stelle der offenen Liste. */
-  const [drag, setDrag] = useState<{ itemId: string; index: number } | null>(null)
+  /**
+   * Laufendes Umsortieren. Die Zeile wird nur per transform verschoben; die DOM-Reihenfolge bleibt bis zum
+   * Loslassen gleich, denn iOS bricht die Berührung ab, sobald das berührte Element im DOM umgehängt wird.
+   */
+  const [drag, setDrag] = useState<{
+    itemId: string
+    startY: number
+    startScroll: number
+    offset: number
+    index: number
+  } | null>(null)
   /** Zuletzt abgehakter/zurückgenommener Eintrag, solange „Rückgängig“ angeboten wird. */
   const [undo, setUndo] = useState<{ entryId: string; name: string; checked: boolean } | null>(null)
   const autoSelected = useRef(false)
@@ -146,14 +155,6 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
     return sortItems([...byItem.keys()], sortContext).map((id) => byItem.get(id)!)
   }, [entries, sortContext])
 
-  // Während des Ziehens steht der Artikel schon an der Stelle, über der der Finger ist.
-  const shown = useMemo(() => {
-    if (!drag) return open
-    const moved = open.find((e) => e.item_id === drag.itemId)!
-    const rest = open.filter((e) => e !== moved)
-    return [...rest.slice(0, drag.index), moved, ...rest.slice(drag.index)]
-  }, [open, drag])
-
   const inCart = useMemo(
     () => entries.filter((e) => e.status === 'in_cart').sort((a, b) => (b.checked_at ?? '').localeCompare(a.checked_at ?? '')),
     [entries],
@@ -214,7 +215,13 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
   function startDrag(event: PointerEvent<HTMLElement>, entry: Entry) {
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
-    setDrag({ itemId: entry.item_id, index: open.indexOf(entry) })
+    setDrag({
+      itemId: entry.item_id,
+      startY: event.clientY,
+      startScroll: window.scrollY,
+      offset: 0,
+      index: open.indexOf(entry),
+    })
   }
 
   function moveDrag(event: PointerEvent<HTMLElement>) {
@@ -230,12 +237,13 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
         const r = row.getBoundingClientRect()
         return r.top + r.height / 2 < y
       }).length
-    if (index !== drag.index) setDrag({ ...drag, index })
+    setDrag({ ...drag, index, offset: y - drag.startY + window.scrollY - drag.startScroll })
   }
 
   async function endDrag() {
     if (!drag) return
-    const order = shown.map((e) => e.item_id)
+    const rest = open.map((e) => e.item_id).filter((id) => id !== drag.itemId)
+    const order = [...rest.slice(0, drag.index), drag.itemId, ...rest.slice(drag.index)]
     setDrag(null)
     if (!store || order.join() === open.map((e) => e.item_id).join()) return
     const positions = moveItem(order, drag.itemId, sortContext)
@@ -285,16 +293,17 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
 
   const categoryName = (id: string) => categories.find((c) => c.id === id)?.name ?? id
 
-  function renderEntry(entry: Entry, showCategory: boolean) {
+  function renderEntry(entry: Entry, showCategory: boolean, marker?: string) {
     const item = items.get(entry.item_id)
     if (!item) return null
     return (
       <li
         key={entry.id}
         data-item={entry.item_id}
-        className={['entry', entry.status === 'in_cart' && 'done', drag?.itemId === entry.item_id && 'dragging']
+        className={['entry', entry.status === 'in_cart' && 'done', drag?.itemId === entry.item_id && 'dragging', marker]
           .filter(Boolean)
           .join(' ')}
+        style={drag?.itemId === entry.item_id ? { transform: `translateY(${drag.offset}px)` } : undefined}
       >
         <button className="check" onClick={() => void toggle(entry)} aria-pressed={entry.status === 'in_cart'}>
           <span className="box" aria-hidden />
@@ -335,9 +344,12 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
 
   // Kategorie-Überschriften zwischen die (bereits sortierten) offenen Einträge. Eine flache Liste,
   // damit ein gezogener Eintrag beim Wechsel der Kategorie nicht neu erzeugt wird und der Finger ihn behält.
+  const others = drag ? open.filter((e) => e.item_id !== drag.itemId) : []
+  const dropBefore = drag && others[drag.index]?.id
+  const dropAfter = drag && drag.index >= others.length ? others[others.length - 1]?.id : undefined
   const rows: ({ heading: string; key: string } | Entry)[] = []
   let previous: string | undefined
-  for (const entry of shown) {
+  for (const entry of open) {
     const category = items.get(entry.item_id)?.category_id ?? 'sonstiges'
     if (category !== previous) rows.push({ heading: category, key: `h-${rows.length}-${category}` })
     rows.push(entry)
@@ -408,7 +420,7 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
 
       {error && <p className="error">{error}</p>}
 
-      {shown.length === 0 && <p className="hint">Die Liste ist leer.</p>}
+      {open.length === 0 && <p className="hint">Die Liste ist leer.</p>}
       <ul>
         {rows.map((row) =>
           'heading' in row ? (
@@ -416,7 +428,7 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
               <h2>{categoryName(row.heading)}</h2>
             </li>
           ) : (
-            renderEntry(row, !shopping)
+            renderEntry(row, !shopping, row.id === dropBefore ? 'drop-before' : row.id === dropAfter ? 'drop-after' : undefined)
           ),
         )}
       </ul>
