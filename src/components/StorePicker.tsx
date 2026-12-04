@@ -28,7 +28,6 @@ export function StorePicker({ householdId, stores, selectedId, onSelect, onCreat
     setError(null)
     try {
       const position = await getPosition()
-      if (!position) return setError('Standort nicht verfügbar. Bitte den Standortzugriff erlauben.')
       setHere(position)
       setNearby(await searchSupermarkets(position))
     } catch (e) {
