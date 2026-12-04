@@ -12,16 +12,31 @@ export function distanceMeters(a: LatLon, b: LatLon): number {
   return 2 * 6371000 * Math.asin(Math.sqrt(h))
 }
 
-/** Aktueller Standort; null, wenn verweigert, nicht verfügbar oder zu langsam. */
-export function getPosition(timeoutMs = 8000): Promise<LatLon | null> {
-  if (!('geolocation' in navigator)) return Promise.resolve(null)
-  return new Promise((resolve) =>
+const LOCATION_ERRORS: Record<number, string> = {
+  1: 'Standortzugriff ist nicht erlaubt. iPhone: Einstellungen › Datenschutz & Sicherheit › Ortungsdienste › Safari-Websites › „Beim Verwenden der App“.',
+  2: 'Standort konnte nicht bestimmt werden. Sind die Ortungsdienste an?',
+  3: 'Standortbestimmung dauert zu lange. Bitte noch einmal versuchen.',
+}
+
+function locate(options: PositionOptions): Promise<LatLon> {
+  return new Promise((resolve, reject) =>
     navigator.geolocation.getCurrentPosition(
       (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude }),
-      () => resolve(null),
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 60000 },
+      (e) => reject(new Error(LOCATION_ERRORS[e.code] ?? e.message)),
+      options,
     ),
   )
+}
+
+/** Aktueller Standort. Erst genau (GPS); klappt das nicht, ungenauer per WLAN/Mobilfunk. Wirft Fehler mit deutscher Meldung. */
+export async function getPosition(): Promise<LatLon> {
+  if (!('geolocation' in navigator)) throw new Error('Dieser Browser kann den Standort nicht bestimmen.')
+  try {
+    return await locate({ enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 })
+  } catch (e) {
+    if ((e as Error).message === LOCATION_ERRORS[1]) throw e
+    return locate({ enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 })
+  }
 }
 
 /** Nächster Markt mit Koordinaten innerhalb von maxMeters, sonst undefined. */

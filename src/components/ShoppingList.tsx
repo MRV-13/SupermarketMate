@@ -84,10 +84,12 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
   useEffect(() => {
     if (autoSelected.current || !stores.some((s) => s.lat !== null)) return
     autoSelected.current = true
-    void getPosition().then((here) => {
-      const store = here && nearestStore(stores, here)
-      if (store) selectStore(store.id)
-    })
+    getPosition()
+      .then((here) => {
+        const store = nearestStore(stores, here)
+        if (store) selectStore(store.id)
+      })
+      .catch(() => {}) // ohne Standort bleibt der zuletzt genutzte Markt
   }, [stores, selectStore])
 
   const store = stores.find((s) => s.id === storeId)
