@@ -1,0 +1,247 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import type { Tables } from '../lib/database.types.ts'
+import { normalizeName, parseEntry } from '../lib/parseEntry.ts'
+import { describeError, supabase } from '../lib/supabase.ts'
+import { sortItems, type SortContext } from '../sorting/model.ts'
+
+type Category = Tables<'categories'>
+type Item = Tables<'items'>
+type Entry = Tables<'list_entries'>
+
+/** Ohne gewählten Markt wird nach der generischen Kategoriereihenfolge sortiert. */
+const NO_STORE = { id: '', chain: null }
+
+export function ShoppingList({ householdId, userId }: { householdId: string; userId: string }) {
+  const [householdName, setHouseholdName] = useState('')
+  const [categories, setCategories] = useState<Category[]>([])
+  const [items, setItems] = useState<Map<string, Item>>(new Map())
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [input, setInput] = useState('')
+  const [invite, setInvite] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    const [household, cats, its, ents] = await Promise.all([
+      supabase.from('households').select('name').eq('id', householdId).single(),
+      supabase.from('categories').select().order('default_rank'),
+      supabase.from('items').select().eq('household_id', householdId),
+      supabase.from('list_entries').select().eq('household_id', householdId).in('status', ['open', 'in_cart']),
+    ])
+    const failed = [household, cats, its, ents].find((r) => r.error)
+    if (failed) return setError(describeError(failed.error))
+    setError(null)
+    setHouseholdName(household.data!.name)
+    setCategories(cats.data!)
+    setItems(new Map(its.data!.map((i) => [i.id, i])))
+    setEntries(ents.data!)
+  }, [householdId])
+
+  // Erstes Laden und Live-Abgleich: Änderungen anderer Haushaltsmitglieder lösen ein Neuladen aus.
+  useEffect(() => {
+    // Abgleich mit dem Server; der State wird erst nach der Antwort gesetzt.
+    // oxlint-disable-next-line react/set-state-in-effect
+    void load()
+    const filter = `household_id=eq.${householdId}`
+    const channel = supabase
+      .channel(`household-${householdId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'list_entries', filter }, () => void load())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'items', filter }, () => void load())
+      // Löschungen lassen sich bei Supabase Realtime nicht filtern; sie liefern nur die ID.
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'list_entries' }, () => void load())
+      .subscribe()
+    const onVisible = () => document.visibilityState === 'visible' && void load()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      void supabase.removeChannel(channel)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [householdId, load])
+
+  const sortContext: SortContext = useMemo(
+    () => ({
+      store: NO_STORE,
+      stores: [],
+      positions: new Map(),
+      itemCategory: new Map([...items.values()].map((i) => [i.id, i.category_id])),
+      categoryOrder: categories.map((c) => c.id),
+    }),
+    [items, categories],
+  )
+
+  const open = useMemo(() => {
+    const byItem = new Map(entries.filter((e) => e.status === 'open').map((e) => [e.item_id, e]))
+    return sortItems([...byItem.keys()], sortContext).map((id) => byItem.get(id)!)
+  }, [entries, sortContext])
+
+  const inCart = useMemo(
+    () => entries.filter((e) => e.status === 'in_cart').sort((a, b) => (b.checked_at ?? '').localeCompare(a.checked_at ?? '')),
+    [entries],
+  )
+
+  async function report(request: PromiseLike<{ error: { message: string } | null }>) {
+    const { error } = await request
+    if (error) setError(describeError(error))
+    await load()
+  }
+
+  async function add(event: FormEvent) {
+    event.preventDefault()
+    const { name, quantity } = parseEntry(input)
+    if (!name) return
+    setInput('')
+
+    let item = [...items.values()].find((i) => i.name_normalized === normalizeName(name))
+    if (!item) {
+      const created = await supabase.from('items').insert({ household_id: householdId, name }).select().single()
+      if (created.error?.code === '23505') {
+        // Gleichzeitig von jemand anderem angelegt: vorhandenen Artikel nehmen.
+        const existing = await supabase
+          .from('items')
+          .select()
+          .eq('household_id', householdId)
+          .eq('name_normalized', normalizeName(name))
+          .single()
+        item = existing.data ?? undefined
+      } else {
+        item = created.data ?? undefined
+      }
+      if (!item) return report(Promise.resolve({ error: created.error }))
+    }
+
+    const existingEntry = entries.find((e) => e.item_id === item.id && e.status === 'open')
+    await report(
+      existingEntry
+        ? supabase.from('list_entries').update({ quantity: quantity ?? existingEntry.quantity }).eq('id', existingEntry.id)
+        : supabase.from('list_entries').insert({ household_id: householdId, item_id: item.id, quantity }),
+    )
+  }
+
+  async function toggle(entry: Entry) {
+    const checking = entry.status === 'open'
+    const update = checking
+      ? { status: 'in_cart' as const, checked_at: new Date().toISOString(), checked_by: userId }
+      : { status: 'open' as const, checked_at: null, checked_by: null }
+    setEntries((list) => list.map((e) => (e.id === entry.id ? { ...e, ...update } : e)))
+    await report(supabase.from('list_entries').update(update).eq('id', entry.id))
+  }
+
+  async function remove(entry: Entry) {
+    setEntries((list) => list.filter((e) => e.id !== entry.id))
+    await report(supabase.from('list_entries').delete().eq('id', entry.id))
+  }
+
+  async function clearCart() {
+    setEntries((list) => list.filter((e) => e.status !== 'in_cart'))
+    await report(supabase.from('list_entries').delete().eq('household_id', householdId).eq('status', 'in_cart'))
+  }
+
+  async function setCategory(item: Item, categoryId: string) {
+    setItems((map) => new Map(map).set(item.id, { ...item, category_id: categoryId }))
+    await report(supabase.from('items').update({ category_id: categoryId }).eq('id', item.id))
+  }
+
+  async function createInvite() {
+    const { data, error } = await supabase.from('household_invites').insert({ household_id: householdId }).select().single()
+    if (error) return setError(describeError(error))
+    setInvite(data.code)
+  }
+
+  const categoryName = (id: string) => categories.find((c) => c.id === id)?.name ?? id
+
+  function renderEntry(entry: Entry, showCategory: boolean) {
+    const item = items.get(entry.item_id)
+    if (!item) return null
+    return (
+      <li key={entry.id} className={entry.status === 'in_cart' ? 'entry done' : 'entry'}>
+        <button className="check" onClick={() => void toggle(entry)} aria-pressed={entry.status === 'in_cart'}>
+          <span className="box" aria-hidden />
+          <span className="name">{item.name}</span>
+          {entry.quantity && <span className="quantity">{entry.quantity}</span>}
+        </button>
+        {showCategory && (
+          <select
+            aria-label={`Kategorie von ${item.name}`}
+            value={item.category_id}
+            onChange={(e) => void setCategory(item, e.target.value)}
+          >
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button className="remove" onClick={() => void remove(entry)} aria-label={`${item.name} entfernen`}>
+          ×
+        </button>
+      </li>
+    )
+  }
+
+  // Offene Einträge nach Kategorie gruppieren (sie sind bereits in Laufreihenfolge sortiert).
+  const groups: { category: string; entries: Entry[] }[] = []
+  for (const entry of open) {
+    const category = items.get(entry.item_id)?.category_id ?? 'sonstiges'
+    const last = groups[groups.length - 1]
+    if (last?.category === category) last.entries.push(entry)
+    else groups.push({ category, entries: [entry] })
+  }
+
+  return (
+    <main>
+      <header className="bar">
+        <h1>{householdName || 'Einkaufsliste'}</h1>
+        <button className="link" onClick={() => void createInvite()}>
+          Einladen
+        </button>
+        <button className="link" onClick={() => void supabase.auth.signOut()}>
+          Abmelden
+        </button>
+      </header>
+
+      {invite && (
+        <p className="card">
+          Einladungscode (7 Tage gültig): <strong className="code">{invite}</strong>
+          <button className="link" onClick={() => setInvite(null)}>
+            Schließen
+          </button>
+        </p>
+      )}
+
+      <form onSubmit={add} className="add">
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="z. B. 2 Milch"
+          aria-label="Artikel hinzufügen"
+          enterKeyHint="done"
+        />
+        <button type="submit" disabled={!input.trim()}>
+          +
+        </button>
+      </form>
+
+      {error && <p className="error">{error}</p>}
+
+      {groups.length === 0 && <p className="hint">Die Liste ist leer.</p>}
+      {groups.map((group) => (
+        <section key={group.category}>
+          <h2>{categoryName(group.category)}</h2>
+          <ul>{group.entries.map((e) => renderEntry(e, true))}</ul>
+        </section>
+      ))}
+
+      {inCart.length > 0 && (
+        <section>
+          <h2>
+            Im Wagen
+            <button className="link" onClick={() => void clearCart()}>
+              Leeren
+            </button>
+          </h2>
+          <ul>{inCart.map((e) => renderEntry(e, false))}</ul>
+        </section>
+      )}
+    </main>
+  )
+}
