@@ -29,6 +29,9 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
   const lastStoreKey = `store:${householdId}`
   const [storeId, setStoreId] = useState(() => localStorage.getItem(lastStoreKey) ?? '')
   const [picking, setPicking] = useState(false)
+  const [shopping, setShopping] = useState(false)
+  /** Zuletzt abgehakter/zurückgenommener Eintrag, solange „Rückgängig“ angeboten wird. */
+  const [undo, setUndo] = useState<{ entryId: string; name: string; checked: boolean } | null>(null)
   const autoSelected = useRef(false)
 
   const load = useCallback(async () => {
@@ -91,6 +94,33 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
       })
       .catch(() => {}) // ohne Standort bleibt der zuletzt genutzte Markt
   }, [stores, selectStore])
+
+  // Einkaufsmodus: Bildschirm bleibt an. iOS gibt die Sperre beim Wechsel in den Hintergrund frei, daher neu anfordern.
+  useEffect(() => {
+    if (!shopping || !('wakeLock' in navigator)) return
+    let lock: WakeLockSentinel | null = null
+    let active = true
+    const acquire = () => {
+      if (document.visibilityState !== 'visible') return
+      navigator.wakeLock
+        .request('screen')
+        .then((l) => (active ? (lock = l) : void l.release()))
+        .catch(() => {}) // z. B. Energiesparmodus: dann eben ohne
+    }
+    acquire()
+    document.addEventListener('visibilitychange', acquire)
+    return () => {
+      active = false
+      document.removeEventListener('visibilitychange', acquire)
+      void lock?.release()
+    }
+  }, [shopping])
+
+  useEffect(() => {
+    if (!undo) return
+    const timer = setTimeout(() => setUndo(null), 5000)
+    return () => clearTimeout(timer)
+  }, [undo])
 
   const store = stores.find((s) => s.id === storeId)
 
@@ -163,11 +193,18 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
       ? { status: 'in_cart' as const, checked_at: new Date().toISOString(), checked_by: userId }
       : { status: 'open' as const, checked_at: null, checked_by: null }
     setEntries((list) => list.map((e) => (e.id === entry.id ? { ...e, ...update } : e)))
+    setUndo({ entryId: entry.id, name: items.get(entry.item_id)?.name ?? '', checked: checking })
     if (store)
       recordEvent(householdId, sortContext, entry.item_id, checking ? 'checked' : 'unchecked').catch((e: Error) =>
         setError(describeError(e)),
       )
     await report(supabase.from('list_entries').update(update).eq('id', entry.id))
+  }
+
+  function undoToggle() {
+    const entry = entries.find((e) => e.id === undo?.entryId)
+    if (entry) void toggle(entry)
+    setUndo(null)
   }
 
   async function remove(entry: Entry) {
@@ -235,17 +272,24 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
   }
 
   return (
-    <main>
+    <main className={shopping ? 'shopping' : undefined}>
       <header className="bar">
         <h1>{householdName || 'Einkaufsliste'}</h1>
         <button className="link" onClick={() => setPicking((p) => !p)} aria-expanded={picking}>
           {store?.name ?? 'Markt wählen'}
         </button>
-        <button className="link" onClick={() => void createInvite()}>
-          Einladen
-        </button>
-        <button className="link" onClick={() => void supabase.auth.signOut()}>
-          Abmelden
+        {!shopping && (
+          <>
+            <button className="link" onClick={() => void createInvite()}>
+              Einladen
+            </button>
+            <button className="link" onClick={() => void supabase.auth.signOut()}>
+              Abmelden
+            </button>
+          </>
+        )}
+        <button className="mode" onClick={() => setShopping((s) => !s)} aria-pressed={shopping}>
+          {shopping ? 'Fertig' : 'Einkaufen'}
         </button>
       </header>
 
@@ -295,7 +339,7 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
       {groups.map((group) => (
         <section key={group.category}>
           <h2>{categoryName(group.category)}</h2>
-          <ul>{group.entries.map((e) => renderEntry(e, true))}</ul>
+          <ul>{group.entries.map((e) => renderEntry(e, !shopping))}</ul>
         </section>
       ))}
 
@@ -311,6 +355,17 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
         </section>
       )}
       <p className="hint version">Version {__BUILD__}</p>
+
+      {undo && (
+        <div className="undo" role="status">
+          <span>
+            {undo.name} {undo.checked ? 'abgehakt' : 'zurück auf die Liste'}
+          </span>
+          <button className="link" onClick={undoToggle}>
+            Rückgängig
+          </button>
+        </div>
+      )}
     </main>
   )
 }
