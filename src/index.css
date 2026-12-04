@@ -292,3 +292,46 @@ button.option small {
   font-size: 0.75rem;
   text-align: center;
 }
+
+button.mode {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.9rem;
+}
+
+/* Einkaufsmodus: größere Tippflächen, nichts, was man versehentlich trifft. */
+.shopping .entry .check {
+  min-height: 4rem;
+  font-size: 1.3rem;
+}
+
+.shopping .entry .box {
+  width: 1.9rem;
+  height: 1.9rem;
+}
+
+.shopping .entry .remove {
+  display: none;
+}
+
+.undo {
+  position: fixed;
+  left: 50%;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+  border-radius: 0.8rem;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+}
+
+.undo button.link {
+  color: var(--bg);
+  font-weight: 700;
+}
