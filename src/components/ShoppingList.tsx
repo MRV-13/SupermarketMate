@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Tables } from '../lib/database.types.ts'
+import { getPosition, nearestStore } from '../lib/geo.ts'
 import { normalizeName, parseEntry } from '../lib/parseEntry.ts'
 import { describeError, supabase } from '../lib/supabase.ts'
-import { sortItems, type SortContext } from '../sorting/model.ts'
+import { finishTrip, recordEvent } from '../lib/trips.ts'
+import { sortItems, type Position, type SortContext } from '../sorting/model.ts'
+import { StorePicker } from './StorePicker.tsx'
 
 type Category = Tables<'categories'>
 type Item = Tables<'items'>
 type Entry = Tables<'list_entries'>
+type Store = Tables<'stores'>
+type ItemPosition = Tables<'item_positions'>
 
 /** Ohne gewählten Markt wird nach der generischen Kategoriereihenfolge sortiert. */
 const NO_STORE = { id: '', chain: null }
@@ -19,21 +24,31 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
   const [input, setInput] = useState('')
   const [invite, setInvite] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [stores, setStores] = useState<Store[]>([])
+  const [itemPositions, setItemPositions] = useState<ItemPosition[]>([])
+  const lastStoreKey = `store:${householdId}`
+  const [storeId, setStoreId] = useState(() => localStorage.getItem(lastStoreKey) ?? '')
+  const [picking, setPicking] = useState(false)
+  const autoSelected = useRef(false)
 
   const load = useCallback(async () => {
-    const [household, cats, its, ents] = await Promise.all([
+    const [household, cats, its, ents, sts, pos] = await Promise.all([
       supabase.from('households').select('name').eq('id', householdId).single(),
       supabase.from('categories').select().order('default_rank'),
       supabase.from('items').select().eq('household_id', householdId),
       supabase.from('list_entries').select().eq('household_id', householdId).in('status', ['open', 'in_cart']),
+      supabase.from('stores').select().eq('household_id', householdId).order('name'),
+      supabase.from('item_positions').select().eq('household_id', householdId),
     ])
-    const failed = [household, cats, its, ents].find((r) => r.error)
+    const failed = [household, cats, its, ents, sts, pos].find((r) => r.error)
     if (failed) return setError(describeError(failed.error))
     setError(null)
     setHouseholdName(household.data!.name)
     setCategories(cats.data!)
     setItems(new Map(its.data!.map((i) => [i.id, i])))
     setEntries(ents.data!)
+    setStores(sts.data!)
+    setItemPositions(pos.data!)
   }, [householdId])
 
   // Erstes Laden und Live-Abgleich: Änderungen anderer Haushaltsmitglieder lösen ein Neuladen aus.
@@ -57,16 +72,40 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
     }
   }, [householdId, load])
 
-  const sortContext: SortContext = useMemo(
-    () => ({
-      store: NO_STORE,
-      stores: [],
-      positions: new Map(),
+  const selectStore = useCallback(
+    (id: string) => {
+      setStoreId(id)
+      localStorage.setItem(lastStoreKey, id)
+    },
+    [lastStoreKey],
+  )
+
+  // Beim Öffnen: liegt ein bekannter Markt in der Nähe (~150 m), wird er gewählt; sonst bleibt der zuletzt genutzte.
+  useEffect(() => {
+    if (autoSelected.current || !stores.some((s) => s.lat !== null)) return
+    autoSelected.current = true
+    void getPosition().then((here) => {
+      const store = here && nearestStore(stores, here)
+      if (store) selectStore(store.id)
+    })
+  }, [stores, selectStore])
+
+  const store = stores.find((s) => s.id === storeId)
+
+  const sortContext: SortContext = useMemo(() => {
+    const positions = new Map<string, Map<string, Position>>()
+    for (const p of itemPositions) {
+      if (!positions.has(p.store_id)) positions.set(p.store_id, new Map())
+      positions.get(p.store_id)!.set(p.item_id, { position: p.position, weight: p.weight })
+    }
+    return {
+      store: store ?? NO_STORE,
+      stores,
+      positions,
       itemCategory: new Map([...items.values()].map((i) => [i.id, i.category_id])),
       categoryOrder: categories.map((c) => c.id),
-    }),
-    [items, categories],
-  )
+    }
+  }, [store, stores, itemPositions, items, categories])
 
   const open = useMemo(() => {
     const byItem = new Map(entries.filter((e) => e.status === 'open').map((e) => [e.item_id, e]))
@@ -122,6 +161,10 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
       ? { status: 'in_cart' as const, checked_at: new Date().toISOString(), checked_by: userId }
       : { status: 'open' as const, checked_at: null, checked_by: null }
     setEntries((list) => list.map((e) => (e.id === entry.id ? { ...e, ...update } : e)))
+    if (store)
+      recordEvent(householdId, sortContext, entry.item_id, checking ? 'checked' : 'unchecked').catch((e: Error) =>
+        setError(describeError(e)),
+      )
     await report(supabase.from('list_entries').update(update).eq('id', entry.id))
   }
 
@@ -132,6 +175,8 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
 
   async function clearCart() {
     setEntries((list) => list.filter((e) => e.status !== 'in_cart'))
+    // Einkauf abschließen und aus der Abhak-Reihenfolge lernen.
+    await finishTrip(householdId, sortContext).catch((e: Error) => setError(describeError(e)))
     await report(supabase.from('list_entries').delete().eq('household_id', householdId).eq('status', 'in_cart'))
   }
 
@@ -191,6 +236,9 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
     <main>
       <header className="bar">
         <h1>{householdName || 'Einkaufsliste'}</h1>
+        <button className="link" onClick={() => setPicking((p) => !p)} aria-expanded={picking}>
+          {store?.name ?? 'Markt wählen'}
+        </button>
         <button className="link" onClick={() => void createInvite()}>
           Einladen
         </button>
@@ -198,6 +246,24 @@ export function ShoppingList({ householdId, userId }: { householdId: string; use
           Abmelden
         </button>
       </header>
+
+      {picking && (
+        <StorePicker
+          householdId={householdId}
+          stores={stores}
+          selectedId={store?.id ?? ''}
+          onSelect={(id) => {
+            selectStore(id)
+            setPicking(false)
+          }}
+          onCreated={(created) => {
+            setStores((list) => [...list, created])
+            selectStore(created.id)
+            setPicking(false)
+          }}
+          onClose={() => setPicking(false)}
+        />
+      )}
 
       {invite && (
         <p className="card">
