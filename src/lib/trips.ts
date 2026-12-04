@@ -1,5 +1,5 @@
 import { learnableOrder } from '../sorting/events.ts'
-import { learnFromOrder, type SortContext } from '../sorting/model.ts'
+import { learnFromOrder, type Position, type SortContext } from '../sorting/model.ts'
 import { supabase } from './supabase.ts'
 
 /** Nach so langer Pause beginnt ein neuer Einkauf. */
@@ -73,10 +73,14 @@ export async function finishTrip(householdId: string, ctx: SortContext): Promise
   const order = learnableOrder(
     events.data.map((e) => ({ itemId: e.item_id, kind: e.kind, at: Date.parse(e.at) })),
   )
-  const learned = learnFromOrder(order, { ...ctx, store })
-  const rows = [...learned].map(([itemId, p]) => ({
+  await savePositions(householdId, store.id, learnFromOrder(order, { ...ctx, store }))
+}
+
+/** Sortiermodell eines Markts speichern (gelernt oder von Hand umsortiert). */
+export async function savePositions(householdId: string, storeId: string, positions: ReadonlyMap<string, Position>) {
+  const rows = [...positions].map(([itemId, p]) => ({
     household_id: householdId,
-    store_id: store.id,
+    store_id: storeId,
     item_id: itemId,
     position: p.position,
     weight: p.weight,

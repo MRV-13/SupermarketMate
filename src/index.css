@@ -335,3 +335,20 @@ button.mode {
   color: var(--bg);
   font-weight: 700;
 }
+
+/* Griff zum Umsortieren: nur er fängt Berührungen ab, die Liste scrollt sonst normal. */
+.entry .handle {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  padding: 0.75rem 0.5rem;
+  color: var(--muted);
+  font-size: 1.3rem;
+  cursor: grab;
+}
+
+.entry.dragging {
+  background: var(--surface);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.15);
+  border-radius: 0.5rem;
+}

@@ -184,3 +184,32 @@ export function learnFromOrder(
   })
   return updated
 }
+
+/** Konfidenz eines von Hand verschobenen Artikels: wirkt sofort, spätere Einkäufe können ihn noch korrigieren. */
+export const MANUAL = { weight: 3, contextStrength: 0.2 }
+
+/**
+ * Manuelles Umsortieren: `itemId` steht in `order` (der ganzen angezeigten Liste) an seiner neuen Stelle.
+ * Die übrigen Artikel gelten als schwach bestätigt (damit die Liste um ihn herum stabil bleibt);
+ * der verschobene Artikel landet sofort zwischen seinen neuen Nachbarn.
+ */
+export function moveItem(order: readonly ItemId[], itemId: ItemId, ctx: SortContext): Map<ItemId, Position> {
+  const updated = learnFromOrder(order, ctx, MANUAL.contextStrength)
+  const index = order.indexOf(itemId)
+  const before = updated.get(order[index - 1])?.position
+  const after = updated.get(order[index + 1])?.position
+  const position =
+    before === undefined ? Math.max((after ?? 0.5) - LEARNING.spacing, 0)
+    : after === undefined ? Math.min(before + LEARNING.spacing, 1)
+    : (before + after) / 2
+  const weight = Math.max(ctx.positions.get(ctx.store.id)?.get(itemId)?.weight ?? 0, MANUAL.weight)
+  updated.set(itemId, { position, weight })
+
+  // Die angezeigte Reihenfolge ist gewollt: streng aufsteigend machen (z. B. wenn oben schon 0 steht).
+  const positions = order.map((id) => updated.get(id)!.position)
+  for (let i = 1; i < positions.length; i++) positions[i] = Math.max(positions[i], positions[i - 1] + LEARNING.spacing)
+  positions[positions.length - 1] = Math.min(positions[positions.length - 1], 1)
+  for (let i = positions.length - 2; i >= 0; i--) positions[i] = Math.min(positions[i], positions[i + 1] - LEARNING.spacing)
+  order.forEach((id, i) => updated.set(id, { ...updated.get(id)!, position: Math.max(positions[i], 0) }))
+  return updated
+}
