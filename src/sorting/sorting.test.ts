@@ -5,6 +5,8 @@ import {
   categoryPositions,
   createEstimator,
   learnFromOrder,
+  MANUAL,
+  moveItem,
   sortItems,
   type ItemId,
   type Position,
@@ -247,5 +249,44 @@ describe('Simulation: Lernen eines Marktes', () => {
     for (let i = 0; i < 5; i++) learn(after)
 
     expect(sortItems(before, context(aldi1, { 'aldi-1': Object.fromEntries(positions) }))).toEqual(after)
+  })
+})
+
+describe('moveItem (manuelles Umsortieren)', () => {
+  const withMap = (ctx: SortContext, map: Map<ItemId, Position>): SortContext => ({
+    ...ctx,
+    positions: new Map([...ctx.positions, [ctx.store.id, map]]),
+  })
+
+  it('setzt einen Artikel ohne Lernstand sofort an die neue Stelle, der Rest bleibt', () => {
+    const ctx = context(aldi1)
+    const order = ['wasser', 'apfel', 'brot', 'milch', 'nudeln'] // Wasser von hinten nach vorn
+    const learned = withMap(ctx, moveItem(order, 'wasser', ctx))
+    expect(sortItems(['apfel', 'brot', 'milch', 'nudeln', 'wasser'], learned)).toEqual(order)
+    expect(learned.positions.get('aldi-1')!.get('wasser')!.weight).toBe(MANUAL.weight)
+  })
+
+  it('wirkt auch gegen sichere Positionen sofort', () => {
+    const sure = { weight: 10 }
+    const ctx = context(aldi1, {
+      'aldi-1': { apfel: { position: 0.1, ...sure }, brot: { position: 0.3, ...sure }, milch: { position: 0.6, ...sure } },
+    })
+    const order = ['apfel', 'milch', 'brot'] // Milch vor Brot gezogen
+    const learned = withMap(ctx, moveItem(order, 'milch', ctx))
+    expect(sortItems(['apfel', 'brot', 'milch'], learned)).toEqual(order)
+    expect(learned.positions.get('aldi-1')!.get('milch')!.weight).toBe(10)
+  })
+
+  it('ans Ende oder an den Anfang, auch wenn dort schon 0 bzw. 1 steht', () => {
+    const ctx = context(aldi1, { 'aldi-1': { apfel: { position: 0, weight: 5 }, wasser: { position: 1, weight: 5 } } })
+    for (const order of [
+      ['brot', 'apfel', 'wasser'],
+      ['apfel', 'wasser', 'brot'],
+    ]) {
+      const map = moveItem(order, 'brot', ctx)
+      expect(sortItems(['wasser', 'apfel', 'brot'], withMap(ctx, map))).toEqual(order)
+      for (const p of map.values()) expect(p.position).toBeGreaterThanOrEqual(0)
+      for (const p of map.values()) expect(p.position).toBeLessThanOrEqual(1)
+    }
   })
 })
